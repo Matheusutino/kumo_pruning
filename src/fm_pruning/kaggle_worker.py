@@ -157,14 +157,17 @@ def run(config, *, root=Path("/kaggle")):
                 "VIRTUAL_ENV": str(repo / ".venv"), "PYTHONPATH": f"{repo / 'src'}:{upstream}",
                 "CUDA_VISIBLE_DEVICES": "0",
             }
+            # Kaggle images can default uv to the system Python.
+            env.pop("UV_SYSTEM_PYTHON", None)
             command([uv, "venv", "--python", "3.12"], cwd=repo, env=env)
+            interpreter = str(repo / ".venv/bin/python")
             command([
-                uv, "pip", "install", "-r", "requirements.txt",
+                uv, "pip", "install", "--python", interpreter, "-r", "requirements.txt",
                 "--extra-index-url", "https://download.pytorch.org/whl/cu128",
                 "--index-strategy", "unsafe-best-match",
             ], cwd=repo, env=env)
             shutil.rmtree(env["UV_CACHE_DIR"], ignore_errors=True)
-            python = [uv, "run", "--no-project", "python", "-u"]
+            python = [uv, "run", "--no-project", "--python", interpreter, "python", "-u"]
             gpu = command([*python, "-c",
                            "import torch; print(torch.cuda.get_device_name()); "
                            "print(torch.version.cuda); torch.ones(1, device='cuda').add_(1); "
