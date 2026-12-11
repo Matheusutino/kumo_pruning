@@ -10,7 +10,8 @@ from pathlib import Path
 import shutil
 from socket import gethostname
 import subprocess
-from time import perf_counter
+from time import perf_counter, sleep
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import pandas as pd
@@ -95,7 +96,7 @@ def download_dataset(row):
         assert old["sha256"] == digest(path)
         return old
 
-    for attempt in range(3):
+    for attempt in range(6):
         try:
             with urlopen(f"https://www.openml.org/api/v1/json/data/{dataset_id}", timeout=25) as response:
                 meta = json.load(response)["data_set_description"]
@@ -108,8 +109,15 @@ def download_dataset(row):
                 temporary.replace(path)
             break
         except (OSError, KeyError, ValueError) as exc:
-            if attempt == 2:
+            code = exc.code if isinstance(exc, HTTPError) else None
+            if attempt == 5 or (code is not None and code != 429 and not 500 <= code < 600):
                 raise RuntimeError(f"Could not fetch OpenML dataset {dataset_id}") from exc
+            retry_after = (exc.headers.get("Retry-After", "") if code == 429 and exc.headers else "")
+            delay = 2 ** attempt * (8 if code == 429 else 1)
+            if retry_after.isdecimal():
+                delay = max(delay, int(retry_after))
+            print(f"Retrying OpenML dataset {dataset_id} in {delay}s ({exc}).", flush=True)
+            sleep(delay)
     p = ParquetFile(path)
     target = row.target_feature
     assert target in p.schema_arrow.names and p.metadata.num_rows == int(row.num_instances)
@@ -500,8 +508,8 @@ def run_global(args, output_root, classification):
     save_or_verify_json(output / "manifest.json", manifest)
 
     test = evaluation[evaluation.dataset_id.isin(test_ids)]
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        items = list(pool.map(download, test.itertuples(index=False)))
+    # Finish each dataset before requesting the next one from OpenML.
+    items = map(download, test.itertuples(index=False))
     evaluator = partial(evaluate_global_fold, selection=selection, rounds=args.latency_rounds)
     prediction_cache = None
     cached_timing_rounds = 0
